@@ -1,0 +1,810 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    
+    <!-- PWA / Mobile App Settings -->
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#111827"> <!-- Sama kuin bg-gray-900 -->
+    <title>Live Sampler</title>
+
+    <!-- Embedded Manifest for "Add to Home Screen" functionality -->
+    <link rel="manifest" href="data:application/manifest+json;base64,ewogICJuYW1lIjogIkxpdmUgU2FtcGxlciIsCiAgInNob3J0X25hbWUiOiAiU2FtcGxlciIsCiAgInN0YXJ0X3VybCI6ICIuIiwKICAiZGlzcGxheSI6ICJzdGFuZGFsb25lIiwKICAiYmFja2dyb3VuZF9jb2xvciI6ICIjMTExODI3IiwKICAidGhlbWVfY29xvciI6ICIjMTExODI3IiwKICAib3JpZW50YXRpb24iOiAibGFuZHNjYXBlIiwKICAiaWNvbnMiOiBbCiAgICB7CiAgICAgICJzcmMiOiAiaHR0cHM6Ly91cGxvYWQud2lraW1lZGlhLm9yZy93aWtpcGVkaWEvY29tbW9ucy90aHVtYi8yLzI1L011c2ljYWxfbm90ZV9pY29uX3dpaXRoX3NxdWFyZV9zaGFwZS5zdmcvNTEycHgtTXVzaWNhbF9ub3RlX2ljb25fd2lpdGhfc3F1YXJlX3NoYXBlLnN2Zy5wbmciLAogICAgICAic2l6ZXMiOiAiNTEyeDUxMiIsCiAgICAgICJ0eXBlIjogImltYWdlL3BuZyIKICAgIH0KICBdCn0=" />
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Import Map for React & Lucide -->
+    <script type="importmap">
+    {
+        "imports": {
+            "react": "https://esm.sh/react@18.2.0",
+            "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+            "lucide-react": "https://esm.sh/lucide-react@0.292.0"
+        }
+    }
+    </script>
+
+    <!-- Babel for JSX compilation in browser -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        /* Estää "pull-to-refresh" ja muut selaimen oletuseleet */
+        body {
+            overscroll-behavior: none;
+            touch-action: manipulation;
+            user-select: none;
+            -webkit-user-select: none;
+            /* Estää tekstin valinnan pitkään painettaessa */
+            -webkit-touch-callout: none; 
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white h-screen w-screen overflow-hidden">
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        import React, { useState, useEffect, useRef } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { 
+            Settings, Plus, Trash2, ChevronLeft, ChevronRight, Upload, Volume2, 
+            Save, Loader, Download, FileJson, Palette, LayoutGrid, Square, 
+            StopCircle, Maximize, Minimize, XCircle, Share 
+        } from 'lucide-react';
+
+        // --- VÄRIPALETTI ---
+        const COLOR_PALETTE = [
+            { name: 'Red', class: 'bg-red-600' },
+            { name: 'Orange', class: 'bg-orange-600' },
+            { name: 'Yellow', class: 'bg-yellow-600' },
+            { name: 'Green', class: 'bg-green-600' },
+            { name: 'Teal', class: 'bg-teal-600' },
+            { name: 'Blue', class: 'bg-blue-600' },
+            { name: 'Purple', class: 'bg-purple-600' },
+            { name: 'Pink', class: 'bg-pink-600' },
+            { name: 'Gray', class: 'bg-gray-600' },
+            { name: 'Dark', class: 'bg-gray-800' },
+        ];
+
+        // --- APUFUNKTIOT ---
+        const arrayBufferToBase64 = (buffer) => {
+            let binary = '';
+            const bytes = new Uint8Array(buffer);
+            const len = bytes.byteLength;
+            for (let i = 0; i < len; i++) {
+                binary += String.fromCharCode(bytes[i]);
+            }
+            return window.btoa(binary);
+        };
+
+        const base64ToArrayBuffer = (base64) => {
+            const binaryString = window.atob(base64);
+            const len = binaryString.length;
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) {
+                bytes[i] = binaryString.charCodeAt(i);
+            }
+            return bytes.buffer;
+        };
+
+        // --- INDEXEDDB ---
+        const DB_NAME = 'LiveSamplerDB';
+        const STORE_NAME = 'songs_store';
+        const DB_VERSION = 1;
+
+        const initDB = () => {
+            return new Promise((resolve, reject) => {
+                const request = indexedDB.open(DB_NAME, DB_VERSION);
+                request.onerror = () => reject(request.error);
+                request.onsuccess = () => resolve(request.result);
+                request.onupgradeneeded = (event) => {
+                    const db = event.target.result;
+                    if (!db.objectStoreNames.contains(STORE_NAME)) {
+                        db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+                    }
+                };
+            });
+        };
+
+        const saveSongToDB = async (song) => {
+            const db = await initDB();
+            return new Promise((resolve, reject) => {
+                const transaction = db.transaction([STORE_NAME], 'readwrite');
+                const store = transaction.objectStore(STORE_NAME);
+                const request = store.put(song);
+                request.onsuccess = () => resolve();
+                request.onerror = () => reject(request.error);
+            });
+        };
+
+        const deleteSongFromDB = async (id) => {
+            const db = await initDB();
+            return new Promise((resolve, reject) => {
+                const transaction = db.transaction([STORE_NAME], 'readwrite');
+                const store = transaction.objectStore(STORE_NAME);
+                const request = store.delete(id);
+                request.onsuccess = () => resolve();
+                request.onerror = () => reject(request.error);
+            });
+        };
+
+        const getAllSongsFromDB = async () => {
+            const db = await initDB();
+            return new Promise((resolve, reject) => {
+                const transaction = db.transaction([STORE_NAME], 'readonly');
+                const store = transaction.objectStore(STORE_NAME);
+                const request = store.getAll();
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+        };
+
+        const clearDB = async () => {
+            const db = await initDB();
+            return new Promise((resolve, reject) => {
+                const transaction = db.transaction([STORE_NAME], 'readwrite');
+                const store = transaction.objectStore(STORE_NAME);
+                const request = store.clear();
+                request.onsuccess = () => resolve();
+                request.onerror = () => reject(request.error);
+            });
+        };
+
+        // --- AUDIO CONTEXT ---
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        const audioCtx = new AudioContext();
+
+        const DEFAULT_SAMPLES = [
+            { id: 1, name: 'Empty', color: 'bg-gray-600', volume: 1.0, rawBuffer: null },
+            { id: 2, name: 'Empty', color: 'bg-gray-600', volume: 1.0, rawBuffer: null },
+            { id: 3, name: 'Empty', color: 'bg-gray-600', volume: 1.0, rawBuffer: null },
+            { id: 4, name: 'Empty', color: 'bg-gray-600', volume: 1.0, rawBuffer: null },
+        ];
+
+        const createEmptyPad = (id) => ({
+            id: id || Date.now(),
+            name: 'Empty',
+            color: 'bg-gray-600',
+            volume: 1.0,
+            rawBuffer: null
+        });
+
+        const App = () => {
+            const [songs, setSongs] = useState([]);
+            const [currentSongIndex, setCurrentSongIndex] = useState(0);
+            const [isEditMode, setIsEditMode] = useState(false);
+            const [activePad, setActivePad] = useState(null);
+            const [playingPads, setPlayingPads] = useState({});
+            const [volume, setVolume] = useState(0.8);
+            const [isLoading, setIsLoading] = useState(true);
+            const [statusMsg, setStatusMsg] = useState('');
+            const [isFullScreen, setIsFullScreen] = useState(false);
+            const [installPrompt, setInstallPrompt] = useState(null);
+
+            const audioCache = useRef({});
+            const activeSources = useRef({});
+
+            useEffect(() => {
+                const loadData = async () => {
+                    try {
+                        const savedSongs = await getAllSongsFromDB();
+                        
+                        if (savedSongs.length > 0) {
+                            setSongs(savedSongs);
+                            await decodeSongBuffers(savedSongs[0]);
+                        } else {
+                            const initialSong = { id: Date.now(), title: 'Kappale 1', pads: JSON.parse(JSON.stringify(DEFAULT_SAMPLES)) };
+                            setSongs([initialSong]);
+                            saveSongToDB(initialSong);
+                        }
+                    } catch (err) {
+                        console.error("DB Load Error", err);
+                        setStatusMsg("Virhe latauksessa!");
+                    } finally {
+                        setIsLoading(false);
+                    }
+                };
+                loadData();
+            }, []);
+
+            // Handle PWA Install Prompt
+            useEffect(() => {
+                const handleInstallPrompt = (e) => {
+                    // Prevent the mini-infobar from appearing on mobile
+                    e.preventDefault();
+                    // Stash the event so it can be triggered later.
+                    setInstallPrompt(e);
+                };
+
+                window.addEventListener('beforeinstallprompt', handleInstallPrompt);
+
+                return () => window.removeEventListener('beforeinstallprompt', handleInstallPrompt);
+            }, []);
+
+            const triggerInstall = async () => {
+                if (!installPrompt) return;
+                installPrompt.prompt();
+                const { outcome } = await installPrompt.userChoice;
+                if (outcome === 'accepted') {
+                    setInstallPrompt(null);
+                }
+            };
+
+            // Fullscreen event listener
+            useEffect(() => {
+                const handleFullScreenChange = () => {
+                    setIsFullScreen(!!document.fullscreenElement);
+                };
+                document.addEventListener('fullscreenchange', handleFullScreenChange);
+                return () => document.removeEventListener('fullscreenchange', handleFullScreenChange);
+            }, []);
+
+            useEffect(() => {
+                if (songs.length > 0) {
+                    decodeSongBuffers(songs[currentSongIndex]);
+                }
+            }, [currentSongIndex, songs]);
+
+            useEffect(() => {
+                stopAllSounds();
+            }, [currentSongIndex]);
+
+            const stopAllSounds = () => {
+                Object.values(activeSources.current).forEach(source => {
+                    try {
+                        source.stop();
+                    } catch (e) { }
+                });
+                activeSources.current = {};
+                setPlayingPads({});
+            };
+
+            const stopSpecificPad = (index) => {
+                if (activeSources.current[index]) {
+                    try {
+                        activeSources.current[index].stop();
+                    } catch (e) { }
+                    
+                    delete activeSources.current[index];
+                    setPlayingPads(prev => {
+                        const newState = { ...prev };
+                        delete newState[index];
+                        return newState;
+                    });
+                }
+            };
+
+            const toggleFullScreen = () => {
+                if (!document.fullscreenElement) {
+                    document.documentElement.requestFullscreen().catch(err => {
+                        console.error(err);
+                        setStatusMsg("Koko näyttö estetty tai ei tuettu.");
+                        setTimeout(() => setStatusMsg(""), 4000);
+                    });
+                } else {
+                    if (document.exitFullscreen) {
+                        document.exitFullscreen();
+                    }
+                }
+            };
+
+            const decodeSongBuffers = async (song) => {
+                if (!audioCache.current[song.id]) {
+                    audioCache.current[song.id] = {};
+                }
+
+                const promises = song.pads.map(async (pad, index) => {
+                    if (pad.rawBuffer && !audioCache.current[song.id][index]) {
+                        try {
+                            const bufferClone = pad.rawBuffer.slice(0); 
+                            const decoded = await audioCtx.decodeAudioData(bufferClone);
+                            audioCache.current[song.id][index] = decoded;
+                        } catch (e) {
+                            console.error("Virhe äänen purkamisessa", e);
+                        }
+                    }
+                });
+
+                await Promise.all(promises);
+            };
+
+            const playSynthTone = (type, vol) => {
+                const osc = audioCtx.createOscillator();
+                const gainNode = audioCtx.createGain();
+                
+                osc.connect(gainNode);
+                gainNode.connect(audioCtx.destination);
+                
+                const now = audioCtx.currentTime;
+                
+                if (type === 'Kick') {
+                    osc.frequency.setValueAtTime(150, now);
+                    osc.frequency.exponentialRampToValueAtTime(0.01, now + 0.5);
+                    gainNode.gain.setValueAtTime(vol, now);
+                    gainNode.gain.linearRampToValueAtTime(0, now + 0.5); 
+                } else if (type === 'Snare') {
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(200, now);
+                    gainNode.gain.setValueAtTime(vol, now);
+                    gainNode.gain.linearRampToValueAtTime(0, now + 0.2);
+                } else {
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(800, now);
+                    gainNode.gain.setValueAtTime(vol * 0.5, now);
+                    gainNode.gain.linearRampToValueAtTime(0, now + 0.1);
+                }
+
+                osc.start(now);
+                osc.stop(now + 0.5);
+            };
+
+            const triggerPad = (padIndex) => {
+                if (audioCtx.state === 'suspended') audioCtx.resume();
+
+                const currentSong = songs[currentSongIndex];
+                const pad = currentSong.pads[padIndex];
+                const cachedAudio = audioCache.current[currentSong.id]?.[padIndex];
+
+                if (!isEditMode && !cachedAudio) return;
+                
+                const padVolume = pad.volume !== undefined ? pad.volume : 1.0;
+                const finalVolume = volume * padVolume;
+
+                setActivePad(padIndex);
+                setTimeout(() => setActivePad(null), 150);
+
+                if (activeSources.current[padIndex]) {
+                    try {
+                        activeSources.current[padIndex].stop();
+                    } catch (e) { }
+                }
+
+                if (cachedAudio) {
+                    const source = audioCtx.createBufferSource();
+                    source.buffer = cachedAudio;
+                    const gainNode = audioCtx.createGain();
+                    
+                    gainNode.gain.setValueAtTime(finalVolume, audioCtx.currentTime);
+                    
+                    source.connect(gainNode);
+                    gainNode.connect(audioCtx.destination);
+                    source.start(0);
+
+                    activeSources.current[padIndex] = source;
+                    
+                    setPlayingPads(prev => ({ ...prev, [padIndex]: true }));
+
+                    source.onended = () => {
+                        if (activeSources.current[padIndex] === source) {
+                            delete activeSources.current[padIndex];
+                            setPlayingPads(prev => {
+                                const newState = { ...prev };
+                                delete newState[padIndex];
+                                return newState;
+                            });
+                        }
+                    };
+
+                } else {
+                    playSynthTone(pad.name, finalVolume);
+                }
+            };
+
+            const handleFileUpload = async (e, padIndex) => {
+                const file = e.target.files[0];
+                if (!file) return;
+
+                setStatusMsg("Tallennetaan...");
+                try {
+                    const arrayBuffer = await file.arrayBuffer();
+                    
+                    const updatedSongs = [...songs];
+                    updatedSongs[currentSongIndex].pads[padIndex].rawBuffer = arrayBuffer; 
+                    updatedSongs[currentSongIndex].pads[padIndex].fileName = file.name;
+                    if (updatedSongs[currentSongIndex].pads[padIndex].name === 'Empty') {
+                        updatedSongs[currentSongIndex].pads[padIndex].name = file.name.split('.')[0].substring(0, 10);
+                    }
+                    
+                    setSongs(updatedSongs);
+
+                    if (audioCache.current[updatedSongs[currentSongIndex].id]) {
+                        delete audioCache.current[updatedSongs[currentSongIndex].id][padIndex];
+                    }
+
+                    await saveSongToDB(updatedSongs[currentSongIndex]);
+                    await decodeSongBuffers(updatedSongs[currentSongIndex]);
+                    setStatusMsg("");
+                } catch (err) {
+                    console.error(err);
+                    setStatusMsg("Virhe tallennuksessa");
+                }
+            };
+
+            const updatePadName = async (padIndex, newName) => {
+                const updatedSongs = [...songs];
+                updatedSongs[currentSongIndex].pads[padIndex].name = newName;
+                setSongs(updatedSongs);
+                await saveSongToDB(updatedSongs[currentSongIndex]);
+            };
+
+            const updatePadVolume = async (padIndex, newVolume) => {
+                const updatedSongs = [...songs];
+                updatedSongs[currentSongIndex].pads[padIndex].volume = newVolume;
+                setSongs(updatedSongs);
+                await saveSongToDB(updatedSongs[currentSongIndex]);
+            };
+
+            const updatePadColor = async (padIndex, newColorClass) => {
+                const updatedSongs = [...songs];
+                updatedSongs[currentSongIndex].pads[padIndex].color = newColorClass;
+                setSongs(updatedSongs);
+                await saveSongToDB(updatedSongs[currentSongIndex]);
+            };
+
+            const changeGridSize = async (newSize) => {
+                const updatedSongs = [...songs];
+                const currentSong = { ...updatedSongs[currentSongIndex] };
+                const currentPads = [...currentSong.pads];
+
+                if (newSize > currentPads.length) {
+                    const padsToAdd = newSize - currentPads.length;
+                    for (let i = 0; i < padsToAdd; i++) {
+                        currentPads.push(createEmptyPad(Date.now() + i));
+                    }
+                } else if (newSize < currentPads.length) {
+                    currentPads.length = newSize; 
+                }
+
+                currentSong.pads = currentPads;
+                updatedSongs[currentSongIndex] = currentSong;
+
+                setSongs(updatedSongs);
+                await saveSongToDB(currentSong);
+            };
+
+            const getGridClass = (count) => {
+                if (count === 6) return "grid-cols-3";
+                if (count === 8) return "grid-cols-4";
+                if (count === 9) return "grid-cols-3"; 
+                return "grid-cols-2"; 
+            };
+
+            const nextSong = () => {
+                setCurrentSongIndex((prev) => (prev + 1) % songs.length);
+            };
+
+            const prevSong = () => {
+                setCurrentSongIndex((prev) => (prev - 1 + songs.length) % songs.length);
+            };
+
+            const addNewSong = async () => {
+                const newSong = {
+                    id: Date.now(),
+                    title: `Kappale ${songs.length + 1}`,
+                    pads: JSON.parse(JSON.stringify(DEFAULT_SAMPLES))
+                };
+                const newSongList = [...songs, newSong];
+                setSongs(newSongList);
+                setCurrentSongIndex(newSongList.length - 1);
+                await saveSongToDB(newSong);
+            };
+
+            const deleteCurrentSong = async () => {
+                if (songs.length <= 1) return;
+                const songToDelete = songs[currentSongIndex];
+                
+                const newSongs = songs.filter((_, i) => i !== currentSongIndex);
+                setSongs(newSongs);
+                setCurrentSongIndex(0);
+
+                await deleteSongFromDB(songToDelete.id);
+            };
+
+            const updateSongTitle = async (newTitle) => {
+                const updatedSongs = [...songs];
+                updatedSongs[currentSongIndex].title = newTitle;
+                setSongs(updatedSongs);
+                await saveSongToDB(updatedSongs[currentSongIndex]);
+            };
+
+            const exportAllData = async () => {
+                try {
+                    setStatusMsg("Luodaan varmuuskopiota...");
+                    const allSongs = await getAllSongsFromDB();
+                    
+                    const exportableSongs = allSongs.map(song => ({
+                        ...song,
+                        pads: song.pads.map(pad => ({
+                            ...pad,
+                            rawBuffer: pad.rawBuffer ? arrayBufferToBase64(pad.rawBuffer) : null
+                        }))
+                    }));
+
+                    const dataStr = JSON.stringify(exportableSongs);
+                    const dataUri = 'data:application/json;charset=utf-8,'+ encodeURIComponent(dataStr);
+                    
+                    const exportFileDefaultName = `sampler-backup-${new Date().toISOString().slice(0,10)}.json`;
+                    
+                    const linkElement = document.createElement('a');
+                    linkElement.setAttribute('href', dataUri);
+                    linkElement.setAttribute('download', exportFileDefaultName);
+                    linkElement.click();
+                    setStatusMsg("Varmuuskopio ladattu!");
+                    setTimeout(() => setStatusMsg(""), 3000);
+                } catch (e) {
+                    console.error(e);
+                    setStatusMsg("Virhe varmuuskopioinnissa!");
+                }
+            };
+
+            const importData = (e) => {
+                const fileReader = new FileReader();
+                const file = e.target.files[0];
+                if (!file) return;
+
+                setStatusMsg("Luetaan tiedostoa...");
+
+                fileReader.readAsText(file, "UTF-8");
+                fileReader.onload = async (e) => {
+                    try {
+                        const importedSongs = JSON.parse(e.target.result);
+                        if (!Array.isArray(importedSongs)) throw new Error("Invalid Format");
+
+                        setStatusMsg("Palautetaan tietokantaa...");
+                        await clearDB();
+                        
+                        const processedSongs = [];
+                        for (const song of importedSongs) {
+                            const processedSong = {
+                                ...song,
+                                pads: song.pads.map(pad => ({
+                                    ...pad,
+                                    rawBuffer: pad.rawBuffer ? base64ToArrayBuffer(pad.rawBuffer) : null
+                                }))
+                            };
+                            await saveSongToDB(processedSong);
+                            processedSongs.push(processedSong);
+                        }
+
+                        audioCache.current = {};
+                        setSongs(processedSongs);
+                        setCurrentSongIndex(0);
+                        await decodeSongBuffers(processedSongs[0]);
+
+                        setStatusMsg("Palautus onnistui!");
+                        setTimeout(() => setStatusMsg(""), 3000);
+                    } catch (err) {
+                        console.error(err);
+                        setStatusMsg("Virhe tiedoston lukemisessa!");
+                    }
+                };
+            };
+
+            const buttonBaseClass = "w-full h-full rounded-2xl flex flex-col items-center justify-center transition-all duration-75 select-none shadow-lg active:scale-95 touch-manipulation border-4";
+
+            if (isLoading) {
+                return (
+                    <div className="flex flex-col items-center justify-center h-screen bg-gray-900 text-white">
+                        <Loader className="animate-spin mb-4" size={48} />
+                        <p>Ladataan sampleja...</p>
+                    </div>
+                );
+            }
+
+            const currentPadsCount = songs[currentSongIndex]?.pads?.length || 4;
+
+            return (
+                <div className="flex flex-col h-screen bg-gray-900 text-white font-sans overflow-hidden">
+                    
+                    {/* Header */}
+                    <div className="flex items-center justify-between p-4 bg-gray-800 shadow-md h-16 shrink-0 z-10 relative">
+                        <div className="flex items-center gap-2">
+                            <button onClick={() => setIsEditMode(!isEditMode)} className={`p-2 rounded-lg ${isEditMode ? 'bg-blue-600' : 'bg-gray-700'}`}>
+                                <Settings size={24} />
+                            </button>
+
+                            <button 
+                                onClick={toggleFullScreen} 
+                                className="p-2 rounded-lg bg-gray-700 hover:bg-gray-600"
+                                title={isFullScreen ? "Exit Full Screen" : "Full Screen"}
+                            >
+                                {isFullScreen ? <Minimize size={24} /> : <Maximize size={24} />}
+                            </button>
+                            
+                            {isEditMode && (
+                                <div className="flex items-center gap-4">
+                                    <div className="flex items-center gap-2 bg-gray-700 px-3 py-1 rounded-lg">
+                                        <Volume2 size={16} />
+                                        <input 
+                                            type="range" 
+                                            min="0" max="1" step="0.1" 
+                                            value={volume} 
+                                            onChange={(e) => setVolume(parseFloat(e.target.value))}
+                                            className="w-20"
+                                        />
+                                    </div>
+                                    <div className="flex items-center gap-2 bg-gray-700 px-3 py-1 rounded-lg">
+                                        <LayoutGrid size={16} />
+                                        <select 
+                                            className="bg-gray-700 text-white text-sm outline-none cursor-pointer"
+                                            value={currentPadsCount}
+                                            onChange={(e) => changeGridSize(parseInt(e.target.value))}
+                                        >
+                                            <option value="4">4 pads</option>
+                                            <option value="6">6 pads</option>
+                                            <option value="8">8 pads</option>
+                                            <option value="9">9 pads</option>
+                                        </select>
+                                    </div>
+                                    {/* Install Button (Visible only if available) */}
+                                    {installPrompt && (
+                                        <button 
+                                            onClick={triggerInstall}
+                                            className="flex items-center gap-2 bg-purple-600 hover:bg-purple-700 px-3 py-1 rounded-lg animate-pulse"
+                                        >
+                                            <Share size={16} />
+                                            <span className="text-xs font-bold">Asenna sovellus</span>
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="flex items-center gap-4">
+                            <button onClick={prevSong} className="p-2 hover:bg-gray-700 rounded-full"><ChevronLeft size={32}/></button>
+                            {isEditMode ? (
+                                <input 
+                                    type="text" 
+                                    value={songs[currentSongIndex].title}
+                                    onChange={(e) => updateSongTitle(e.target.value)}
+                                    className="bg-gray-700 text-center text-xl font-bold rounded px-2 w-48"
+                                />
+                            ) : (
+                                <div className="text-center">
+                                    <h1 className="text-2xl font-bold tracking-wider">{songs[currentSongIndex].title}</h1>
+                                    <p className="text-xs text-gray-400 uppercase tracking-widest">Live Mode</p>
+                                </div>
+                            )}
+                            <button onClick={nextSong} className="p-2 hover:bg-gray-700 rounded-full"><ChevronRight size={32}/></button>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                            <button 
+                                onClick={stopAllSounds}
+                                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white shadow-lg active:scale-95 transition-transform font-bold border-2 border-red-400"
+                                title="Stop All Sounds (Panic)"
+                            >
+                                <Square fill="white" size={18} />
+                                <span className="tracking-wider">PANIC!</span>
+                            </button>
+
+                            {isEditMode && (
+                                <>
+                                    <button onClick={addNewSong} className="p-2 bg-green-600 rounded-lg"><Plus size={24}/></button>
+                                    {songs.length > 1 && (
+                                        <button onClick={deleteCurrentSong} className="p-2 bg-red-600 rounded-lg"><Trash2 size={24}/></button>
+                                    )}
+                                </>
+                            )}
+                        </div>
+                    </div>
+
+                    {isEditMode && (
+                        <div className="bg-gray-800 border-t border-gray-700 p-2 flex justify-center gap-4 text-xs">
+                            <button onClick={exportAllData} className="flex items-center gap-2 px-3 py-1 bg-gray-700 hover:bg-gray-600 rounded">
+                                <Download size={14} /> Tallenna varmuuskopio (.json)
+                            </button>
+                            <label className="flex items-center gap-2 px-3 py-1 bg-gray-700 hover:bg-gray-600 rounded cursor-pointer">
+                                <FileJson size={14} /> Lataa varmuuskopio
+                                <input type="file" accept=".json" onChange={importData} className="hidden" />
+                            </label>
+                        </div>
+                    )}
+
+                    {statusMsg && (
+                        <div className="absolute top-20 left-1/2 transform -translate-x-1/2 bg-black/80 px-4 py-2 rounded text-sm z-50 pointer-events-none">
+                            {statusMsg}
+                        </div>
+                    )}
+
+                    <div className={`flex-1 p-4 grid gap-4 h-full ${getGridClass(currentPadsCount)}`}>
+                        {songs[currentSongIndex].pads.map((pad, index) => {
+                            const hasAudio = !!pad.rawBuffer;
+                            const isDisabled = !isEditMode && !hasAudio;
+                            const isPlaying = playingPads[index];
+
+                            return (
+                                <div key={`${songs[currentSongIndex].id}-${index}`} className="relative w-full h-full">
+                                    <button
+                                        className={`
+                                            ${buttonBaseClass} 
+                                            ${pad.color} 
+                                            ${activePad === index ? 'brightness-150 ring-white' : 'border-transparent'}
+                                            ${isPlaying ? 'animate-pulse ring-4 ring-white/50 border-white' : ''}
+                                            ${isDisabled ? 'opacity-20 cursor-default border-transparent' : 'opacity-90 active:scale-95'}
+                                        `}
+                                        onPointerDown={(e) => {
+                                            e.preventDefault(); 
+                                            triggerPad(index);
+                                        }}
+                                        style={{ touchAction: 'none' }}
+                                    >
+                                        <span className="text-4xl font-black drop-shadow-md pointer-events-none">
+                                            {pad.name}
+                                        </span>
+                                        {!pad.rawBuffer && isEditMode && (
+                                            <span className="text-xs mt-2 bg-black/30 px-2 py-1 rounded">Tyhjä (Demo ääni)</span>
+                                        )}
+                                    </button>
+                                    
+                                    {!isEditMode && isPlaying && (
+                                        <button
+                                            onPointerDown={(e) => {
+                                                e.stopPropagation(); 
+                                                stopSpecificPad(index);
+                                            }}
+                                            className="absolute top-2 right-2 p-3 bg-black/50 hover:bg-red-600 rounded-full z-10 transition-colors backdrop-blur-sm"
+                                            title="Stop this sample"
+                                        >
+                                            <StopCircle size={32} fill="white" />
+                                        </button>
+                                    )}
+
+                                    {isEditMode && (
+                                        <div className="absolute top-2 right-2 flex flex-col gap-2 bg-black/80 p-3 rounded-lg backdrop-blur-sm z-20 shadow-xl border border-gray-600 min-w-[160px]">
+                                            <input
+                                                type="text"
+                                                value={pad.name}
+                                                onChange={(e) => updatePadName(index, e.target.value)}
+                                                className="bg-gray-700 text-white text-xs p-1.5 rounded w-full mb-2 border border-gray-600"
+                                                placeholder="Nimi..."
+                                            />
+                                            <div className="flex items-center gap-2 bg-gray-700 rounded p-1 mb-2">
+                                                <Volume2 size={12} className="text-gray-300"/>
+                                                <input 
+                                                    type="range" 
+                                                    min="0" max="1" step="0.05"
+                                                    value={pad.volume !== undefined ? pad.volume : 1.0}
+                                                    onChange={(e) => updatePadVolume(index, parseFloat(e.target.value))}
+                                                    className="w-full accent-blue-500 h-1.5 cursor-pointer"
+                                                    title={`Volume: ${Math.round((pad.volume || 1) * 100)}%`}
+                                                />
+                                            </div>
+                                            <div className="grid grid-cols-5 gap-1.5 mb-2">
+                                                {COLOR_PALETTE.map((c) => (
+                                                    <button
+                                                        key={c.name}
+                                                        onClick={() => updatePadColor(index, c.class)}
+                                                        className={`w-6 h-6 rounded-full ${c.class} border-2 transition-transform hover:scale-110 ${pad.color === c.class ? 'border-white scale-110' : 'border-transparent opacity-70 hover:opacity-100'}`}
+                                                        title={c.name}
+                                                    />
+                                                ))}
+                                            </div>
+                                            <label className="flex items-center gap-2 cursor-pointer bg-gray-700 hover:bg-gray-600 px-2 py-2 rounded text-xs text-white justify-center border border-gray-600 transition-colors">
+                                                <Upload size={14} />
+                                                <span>{pad.fileName ? 'Vaihda ääni' : 'Lataa ääni'}</span>
+                                                <input 
+                                                    type="file" 
+                                                    accept="audio/*" 
+                                                    className="hidden" 
+                                                    onChange={(e) => handleFileUpload(e, index)}
+                                                />
+                                            </label>
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+            );
+        };
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
